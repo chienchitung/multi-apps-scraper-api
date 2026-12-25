@@ -1,8 +1,10 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from scraper import fetch_ios_reviews, fetch_android_reviews
 import os
+import asyncio
 from typing import Optional
 from datetime import datetime
 
@@ -33,24 +35,25 @@ async def root():
 async def scrape_reviews(request: ScrapeRequest):
     try:
         print(f"收到請求: {request}")
+
+        # 所有 App 與平台的抓取工作平行執行，不再逐一序列等待
+        print(f"正在抓取 iOS 評論，來源: {request.appleStore}")
+        print(f"正在抓取 Android 評論，來源: {request.googlePlay}")
+
+        ios_results, android_results = await asyncio.gather(
+            asyncio.gather(*(run_in_threadpool(fetch_ios_reviews, url) for url in request.appleStore)),
+            asyncio.gather(*(run_in_threadpool(fetch_android_reviews, url) for url in request.googlePlay)),
+        )
+
         all_reviews = {
-            "ios": {},
-            "android": {}
+            "ios": dict(zip(request.appleStore, ios_results)),
+            "android": dict(zip(request.googlePlay, android_results)),
         }
 
-        # 處理 iOS 評論
-        for apple_url in request.appleStore:
-            print(f"正在抓取 iOS 評論，來源: {apple_url}")
-            ios_reviews = fetch_ios_reviews(apple_url)  # 已經按日期排序且限制為 50 筆
-            all_reviews["ios"][apple_url] = ios_reviews
-            print(f"找到 {len(ios_reviews)} 筆 iOS 評論")
-        
-        # 處理 Android 評論
-        for android_url in request.googlePlay:
-            print(f"正在抓取 Android 評論，來源: {android_url}")
-            android_reviews = fetch_android_reviews(android_url)  # 已經按日期排序且限制為 50 筆
-            all_reviews["android"][android_url] = android_reviews
-            print(f"找到 {len(android_reviews)} 筆 Android 評論")
+        for apple_url, ios_reviews in zip(request.appleStore, ios_results):
+            print(f"找到 {len(ios_reviews)} 筆 iOS 評論（已依日期排序，最多 150 筆）：{apple_url}")
+        for android_url, android_reviews in zip(request.googlePlay, android_results):
+            print(f"找到 {len(android_reviews)} 筆 Android 評論（已依日期排序，最多 150 筆）：{android_url}")
 
         result = {
             "success": True,
